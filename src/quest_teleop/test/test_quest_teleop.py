@@ -61,9 +61,20 @@ def test_translation_mapping_yaw0():
     p_ee0 = np.array([-0.4, -0.1, 0.4])
     m.engage([0, 0, 1.0], np.eye(3), p_ee0, np.eye(3))
     p, r = m.target([0.05, 0, 1.0], np.eye(3))   # controller 5 cm forward
-    # +x in base_link == -x in UR 'base'
-    assert np.allclose(p - p_ee0, [-0.05, 0, 0])
+    # yaw 0 is the identity: controller +x -> UR 'base' +x
+    assert np.allclose(p - p_ee0, [0.05, 0, 0])
     assert np.allclose(r, np.eye(3))
+    p, _ = m.target([0, 0.05, 1.0], np.eye(3))   # controller 5 cm left
+    assert np.allclose(p - p_ee0, [0, 0.05, 0])
+
+
+def test_translation_mapping_yaw180_is_base_link():
+    m = ClutchMapper(alignment_rotation(180.0))
+    p_ee0 = np.array([-0.4, -0.1, 0.4])
+    m.engage([0, 0, 1.0], np.eye(3), p_ee0, np.eye(3))
+    p, _ = m.target([0.05, 0.05, 1.0], np.eye(3))
+    # +x/+y in base_link == -x/-y in UR 'base'
+    assert np.allclose(p - p_ee0, [-0.05, -0.05, 0])
 
 
 def test_rotation_mapping_is_relative():

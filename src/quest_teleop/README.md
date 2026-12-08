@@ -158,7 +158,10 @@ to move the arm (view tints green for either controller; add `?hand=left` / `?ha
 to tint for one hand only). Start the session with the squeeze released: the arm is live as soon as it is held.
 Release to freeze and re-grip to reposition your hand
 (clutching). A red tint means the WebSocket dropped and the robot will not move.
-If "forward" feels rotated, relaunch with `operator_yaw_deg:=90` (or 180, -90).
+By default (`operator_yaw_deg:=0`) controller +x/+y/+z move the tool along UR `base` +x/+y/+z,
+where controller +x is the direction the headset faced when the session started. Start the session
+facing `base` +x, or if "forward" feels rotated, relaunch with `operator_yaw_deg:=90` (or 180, -90).
+`operator_yaw_deg:=180` reproduces the old `base_link`-aligned mapping.
 
 ## 4. Real UR5 (after the sim test works)
 

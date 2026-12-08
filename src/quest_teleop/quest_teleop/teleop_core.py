@@ -31,12 +31,13 @@ UR5_D1 = 0.089159  # shoulder height above the base frame [m]
 def alignment_rotation(operator_yaw_deg: float) -> np.ndarray:
     """R_a: quest_world -> UR ``base``.
 
-    ``operator_yaw_deg`` = 0 maps "controller forward" (quest_world +x, the
-    direction the headset faced at session start) to ``base_link`` +x.
-    Rotate in 90 deg steps until pushing the controller away from you moves
-    the tool away from you.
+    ``operator_yaw_deg`` = 0 is the identity: controller +x/+y/+z in
+    quest_world (+x is the direction the headset faced at session start) move
+    the tool along UR ``base`` +x/+y/+z. Stand facing ``base`` +x when the
+    session starts, or rotate in 90 deg steps until pushing the controller
+    away from you moves the tool away from you.
     """
-    return R_BASE_FROM_BASE_LINK @ rot_z(math.radians(operator_yaw_deg))
+    return rot_z(math.radians(operator_yaw_deg))
 
 
 @dataclass
