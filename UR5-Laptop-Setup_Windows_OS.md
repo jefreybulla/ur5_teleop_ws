@@ -1,8 +1,8 @@
 # Connect the CB3 UR5 to ROS 2 Jazzy on a Windows laptop (WSL)
 
-This guide reproduces the November 24, 2026 lab setup: a CB3 UR5 running PolyScope 3.14.3.1031232, a USB-C Ethernet adapter, and Ubuntu in WSL 2 on Windows 11. The session verified live joint feedback, a reverse connection from the robot, and an active position controller.
+This guide reproduces the November 24, 2026 lab setup: a CB3 UR5 running PolyScope 3.14.3.1031232, a USB-C Ethernet adapter, and Ubuntu in WSL 2 on Windows 11. The session verified live joint feedback, a reverse connection from the robot, and an active position controller. A later session commanded joint goals through the trajectory controller (see the smoke test in step 4 of the lab session).
 
-**Project root:** Start each Ubuntu terminal in `ur5_teleop_es/`. The robot-specific calibration lives at `./ur5_calibration.yaml`. Commands use `realpath` to expand that relative path when a ROS launch argument needs an absolute filename. Windows user settings and the system ROS installation have their own locations.
+**Project root:** Start each Ubuntu terminal in `ur5_teleop_ws/`. The robot-specific calibration lives at `./ur5_calibration.yaml`. Commands use `realpath` to expand that relative path when a ROS launch argument needs an absolute filename. Windows user settings and the system ROS installation have their own locations.
 
 **Returning to an already configured laptop?** Connect the cable and go directly to [Start a lab session](#start-a-lab-session).
 
@@ -156,7 +156,43 @@ Robot connected to reverse interface. Ready to receive control commands.
 
 **The connection is verified when both checks pass:** terminal B receives the arm's joint angles and terminal A reports the reverse connection.
 
-### 4. Select position control for the resolved-rate IK node
+### 4. Smoke test: command a joint goal
+
+Run this before the first IK or teleop session to confirm that the robot follows a command from ROS. The `joint_goal_smoke_test` node reads the current pose from `/joint_states`. It sends a short trajectory to `scaled_joint_trajectory_controller`, the controller the driver activates at launch, so do this before step 5. That controller interpolates between points and follows the pendant speed slider. By default the node turns `wrist_3_joint` by +0.2 rad over 5 s, then returns it to the start pose. It refuses targets that change any joint by more than 0.5 rad (`max_joint_change`).
+
+On the pendant, set the speed slider to about **10–20%**, keep the workcell clear, and keep a hand on the emergency stop. The External Control program must be playing (step 3). In **WSL terminal B**, run:
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-select ur5_kinematics
+source install/setup.bash
+ros2 run ur5_kinematics joint_goal_smoke_test
+```
+
+Expected: the log prints the start and target angles, then `Goal accepted`. The wrist turns about 11° and comes back. The log ends with `SUCCESS: trajectory executed.`, and the final angles match the start. Ctrl+C cancels the motion.
+
+Once that passes, try a joint that moves the whole arm, then a move to the shared home pose (`HOME_Q` in `ur5_kinematics/home_pose.py`):
+
+```bash
+# a joint that moves the whole arm, still small
+ros2 run ur5_kinematics joint_goal_smoke_test --ros-args -p joint:=shoulder_pan_joint -p delta:=0.1
+
+# move to HOME_Q and stay there; only works if every joint is within 0.5 rad of HOME_Q
+ros2 run ur5_kinematics joint_goal_smoke_test --ros-args -p go_home:=true -p return_to_start:=false -p duration:=10.0
+```
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `joint` | `wrist_3_joint` | Joint to offset |
+| `delta` | `0.2` | Offset in radians |
+| `duration` | `5.0` | Seconds for each leg of the motion |
+| `return_to_start` | `true` | Return to the start pose after reaching the target |
+| `go_home` | `false` | Target `HOME_Q` instead of an offset |
+| `max_joint_change` | `0.5` | Refuse targets that move any joint by more than this many radians |
+
+If the node prints `Goal rejected`, the External Control program is not playing. If it prints `action server not available`, another controller is active. Switch back with the step 5 script, exchanging the `old` and `new` names.
+
+### 5. Select position control for the resolved-rate IK node (untested)
 
 Use this step when preparing to stream joint angles. The lab's IK loop produces six **absolute angles in radians**. Keep its publisher stopped during the switch. The verified switch released the trajectory controller and activated the position controller in one request.
 

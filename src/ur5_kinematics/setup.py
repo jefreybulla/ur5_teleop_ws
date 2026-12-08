@@ -32,6 +32,7 @@ setup(
             'joint_state_demo = ur5_kinematics.joint_state_demo:main',
             'resolved_rates_demo = ur5_kinematics.resolved_rates_demo:main',
             'joint_state_idle = ur5_kinematics.joint_state_idle:main',
+            'joint_goal_smoke_test = ur5_kinematics.joint_goal_smoke_test:main',
         ],
     },
 )
