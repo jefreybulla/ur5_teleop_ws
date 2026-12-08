@@ -13,13 +13,6 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
-Build kinematics package:
-
-```bash
-colcon build --packages-select ur5_kinematics --symlink-install
-source install/setup.bash
-```
-
 Run forward kinematics demo:
 
 ```bash
@@ -68,7 +61,7 @@ In RViz, add displays if needed:
 <img width="492" height="486" alt="Screenshot 2026-11-14 000921" src="https://github.com/user-attachments/assets/71f88512-1936-4ece-b001-24e67e83facd" />
 
 
-## Launch UR5 model in RViz 2
+## Command Joints via UI in Rviz
 
 ```bash
 ros2 launch ur_description view_ur.launch.py ur_type:=ur5
@@ -94,3 +87,12 @@ ros2 run quest_teleop fake_quest                      # synthetic controller, no
 ## Connect computer to UR5
 
 Follow these [steps](/UR5-Laptop-Setup_Windows_OS.md) to connect a Windows machine using ROS 2 vis WSL
+
+## Troubleshooting
+Synthom:
+- Rviz does not render arm
+- Command such as `ros2 node list` hang. 
+the issue may be that the networking configuration needed (e.g networkingMode=mirrored) to connect to real UR5 is causing node communication issues. In this case
+- After Rviz launch as usual
+- In another temrminal `run ros2 node list --no-daemon`
+You may need to use `--no-deamon` argument for other ROS2 commands.  See [this](./WSL-ROS2-Discovery-Fix.md) for possible permanent fix

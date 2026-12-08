@@ -12,7 +12,6 @@ Modes
 
 from __future__ import annotations
 
-import math
 import threading
 import time
 from typing import Optional
@@ -30,6 +29,7 @@ from quest_teleop.teleop_core import (
     clip_joint_step, manipulability,
 )
 from ur5_kinematics.forward_kinematics import ur5_dirkin
+from ur5_kinematics.home_pose import HOME_Q
 from ur5_kinematics.jacobian import compute_jacobian
 from ur5_kinematics.resolved_rates import TrajectoryControlParams, resolved_rates_step
 
@@ -37,7 +37,6 @@ UR5_JOINT_NAMES = [
     'shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint',
     'wrist_1_joint', 'wrist_2_joint', 'wrist_3_joint',
 ]
-HOME_Q = [0.0, -math.pi / 2, math.pi / 2, -math.pi / 2, -math.pi / 2, 0.0]
 
 
 class QuestTeleop(Node):

@@ -1,11 +1,10 @@
 """Publish HOME_Q on /joint_states until the resolved-rates demo takes over."""
 
-import math
-
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Empty
+from ur5_kinematics.home_pose import HOME_Q
 
 UR5_JOINT_NAMES = [
     'shoulder_pan_joint',
@@ -14,15 +13,6 @@ UR5_JOINT_NAMES = [
     'wrist_1_joint',
     'wrist_2_joint',
     'wrist_3_joint',
-]
-
-HOME_Q = [
-    0.0,
-    -math.pi / 2,
-    math.pi / 2,
-    0.0,
-    0.0,
-    0.0,
 ]
 
 

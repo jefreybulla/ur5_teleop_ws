@@ -129,6 +129,20 @@ ros2 launch quest_teleop quest_teleop_sim.launch.py
 ```
 In the Quest Browser open `http://localhost:8080/` → **Start AR (passthrough)**.
 
+*Windows laptop with ROS in WSL 2:*
+
+1. **Two shells.** The headset's USB belongs to Windows: run `adb devices` and
+   `adb reverse tcp:8080 tcp:8080` in **PowerShell**, and `ros2 launch` in **WSL**.
+2. **Mirrored networking required.** `adb reverse` forwards the Quest's `localhost:8080` to
+   *Windows* `localhost:8080`, which reaches the bridge in WSL (it listens on `0.0.0.0`) only with
+   `networkingMode=mirrored` in `.wslconfig`. This is already part of
+   [UR5-Laptop-Setup_Windows_OS.md](../../UR5-Laptop-Setup_Windows_OS.md).
+3. **Check from Windows before putting the headset on.** Open `http://localhost:8080/` in a Windows
+   browser: **WebSocket connected** means the WSL → Windows link works.
+   `immersive-ar: no, immersive-vr: no` is expected on a desktop; it turns to `yes` only in the Quest Browser.
+4. **The forward is lost** when the cable is unplugged or the headset sleeps. Check with
+   `adb reverse --list` (should show `tcp:8080 tcp:8080`) and re-run `adb reverse` if it is empty.
+
 **B. Wi-Fi + self-signed HTTPS** (laptop and Quest on the same network, client-to-client allowed)
 
 ```bash
@@ -198,8 +212,9 @@ WebSocket test with `fake_quest`. `colcon test` on both packages reports 17 test
 
 - Speed limits can be set at launch (defaults shown): `ros2 launch quest_teleop quest_teleop_sim.launch.py v_max:=0.25 w_max:=1.0 max_joint_speed:=1.0`. With the defaults the tool orientation lags fast wrist motions (1 rad/s cap); raise `w_max` / `max_joint_speed` in simulation first, and keep them low on the real robot.
 
-- `ur5_kinematics`' `HOME_Q` has `q5 = 0`, a wrist singularity (manipulability ≈ 0;
-  see `test_home_pose_singularity_check`). The teleop node starts from
-  `[0, -90, 90, -90, -90, 0]` deg instead, so in sim the arm jumps once when teleop takes over.
+- All nodes share one home pose, `HOME_Q` in `ur5_kinematics/home_pose.py`:
+  `[0, -90, 90, -90, -90, 0]` deg. It keeps `q5` away from 0, the wrist singularity
+  (manipulability ≈ 0; see `test_home_pose_singularity_check`), and the arm does not
+  jump when teleop takes over from the idle node.
 - Rough reference from the literature: Quest2ROS (Unity app) reports ~82 ms
   Quest→ROS latency at ~72 Hz on a Quest 2.
