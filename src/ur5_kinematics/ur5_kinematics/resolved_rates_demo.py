@@ -18,6 +18,7 @@ from std_msgs.msg import Empty
 from tf2_ros import Buffer, TransformException, TransformListener
 from ur5_kinematics.forward_kinematics import ur5_dirkin
 from ur5_kinematics.frame_utils import transform_point
+from ur5_kinematics.home_pose import HOME_Q
 from ur5_kinematics.resolved_rates import (
     resolved_rates_step,
     tool_pose,
@@ -32,15 +33,6 @@ UR5_JOINT_NAMES = [
     'wrist_1_joint',
     'wrist_2_joint',
     'wrist_3_joint',
-]
-
-HOME_Q = [
-    0.0,
-    -math.pi / 2,
-    math.pi / 2,
-    0.0,
-    0.0,
-    0.0,
 ]
 
 

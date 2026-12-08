@@ -120,18 +120,24 @@ def test_closed_loop_tracks_controller_motion():
 
 
 def test_home_pose_singularity_check():
-    """ur5_kinematics HOME_Q has q5 = 0 (wrist singularity); teleop home does not."""
+    """Shared HOME_Q is [0, -90, 90, -90, -90, 0] deg and away from singularities.
+
+    The old demo home had q5 = 0 (wrist_1 and wrist_3 axes parallel), where
+    manipulability is ~0; keep it as a sanity check of the metric.
+    """
     from ur5_kinematics.forward_kinematics import ur5_dirkin
+    from ur5_kinematics.home_pose import HOME_Q
     from ur5_kinematics.jacobian import compute_jacobian
 
     def w(q):
         f = ur5_dirkin(q)[4]
         return manipulability(compute_jacobian(f, f[:3, 3, 5]))
 
-    demo_home = [0, -math.pi / 2, math.pi / 2, 0, 0, 0]
-    teleop_home = [0, -math.pi / 2, math.pi / 2, -math.pi / 2, -math.pi / 2, 0]
-    assert w(demo_home) < 1e-6
-    assert w(teleop_home) > 1e-3
+    expected = [0, -math.pi / 2, math.pi / 2, -math.pi / 2, -math.pi / 2, 0]
+    np.testing.assert_allclose(HOME_Q, expected)
+    assert w(HOME_Q) > 1e-3
+    old_demo_home = [0, -math.pi / 2, math.pi / 2, 0, 0, 0]
+    assert w(old_demo_home) < 1e-6
 
 
 # ------------------------------------------------------------------ protocol
