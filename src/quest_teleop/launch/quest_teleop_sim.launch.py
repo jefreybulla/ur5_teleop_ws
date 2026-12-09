@@ -23,6 +23,12 @@ def generate_launch_description() -> LaunchDescription:
                               description='Max tool angular speed [rad/s]'),
         DeclareLaunchArgument('max_joint_speed', default_value='1.0',
                               description='Per-joint speed cap [rad/s]'),
+        # Orientation lock (position-only teleop holding the captured tool orientation).
+        DeclareLaunchArgument('orientation_lock_button', default_value='3',
+                              description='Joy button toggling orientation lock '
+                                          '(3 = A/X, -1 = disabled)'),
+        DeclareLaunchArgument('orientation_lock_on_start', default_value='false',
+                              description='Start with the orientation lock on'),
     ]
     # Robot model + RViz + idle joint publisher from ur5_kinematics.
     robot_viz = IncludeLaunchDescription(
@@ -49,6 +55,10 @@ def generate_launch_description() -> LaunchDescription:
             'w_max': ParameterValue(LaunchConfiguration('w_max'), value_type=float),
             'max_joint_speed': ParameterValue(LaunchConfiguration('max_joint_speed'),
                                               value_type=float),
+            'orientation_lock_button': ParameterValue(
+                LaunchConfiguration('orientation_lock_button'), value_type=int),
+            'orientation_lock_on_start': ParameterValue(
+                LaunchConfiguration('orientation_lock_on_start'), value_type=bool),
         }],
     )
     return LaunchDescription(args + [robot_viz, bridge, teleop])

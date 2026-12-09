@@ -181,7 +181,7 @@ def resolved_rates_step(
     eye6 = np.eye(6)
     j = compute_jacobian(frames, pc_tool)
     jjt = j @ j.T
-    j_pinv = j.T @ np.linalg.inv(jjt + params.rho * eye6)
+    j_pinv = j.T @ np.linalg.inv(jjt + params.rho * eye6)   # Singularity-robust Inverse (or Damped Least Squares)
     q_dot_d = j_pinv @ x_dot_d
 
     q_next = q_arr + q_dot_d * params.dt
