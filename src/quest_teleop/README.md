@@ -165,24 +165,138 @@ facing `base` +x, or if "forward" feels rotated, relaunch with `operator_yaw_deg
 
 ## 4. Real UR5 (after the sim test works)
 
-Start with **URSim** (UR's official robot simulator, supported by `ur_robot_driver`)
-before the real arm. The teleop node in hardware mode reads the driver's
-`/joint_states` and streams joint positions to a forward position controller:
+Tested on the lab's CB3 UR5 from the Windows laptop (ROS 2 in WSL 2). The one-time network,
+firewall, pendant and calibration setup is in
+[UR5-Laptop-Setup_Windows_OS.md](../../UR5-Laptop-Setup_Windows_OS.md). In hardware mode the
+teleop node reads the driver's `/joint_states` and streams absolute joint positions to
+`/forward_position_controller/commands`.
+
+Start every WSL terminal in the workspace root with the environment sourced (as in **Build**).
+Do **not** run `quest_teleop_sim.launch.py` or `joint_state_idle` at the same time: they publish
+their own `/joint_states`.
+
+**1. Start the UR driver (WSL terminal A)**
 
 ```bash
-# with the course's UR driver running, switch controllers:
+ros2 launch ur_robot_driver ur_control.launch.py \
+  ur_type:=ur5 \
+  robot_ip:=192.168.1.11 \
+  reverse_ip:=192.168.1.10 \
+  kinematics_params_file:="$(realpath ./ur5_calibration.yaml)" \
+  launch_rviz:=true
+```
+
+**2. Press Play** on the pendant's External Control program (`external_control_test.urp`).
+Terminal A prints `Robot connected to reverse interface. Ready to receive control commands.`
+
+**3. Connect the Quest (PowerShell)**: USB cable, then
+
+```powershell
+adb devices
+adb reverse tcp:8080 tcp:8080
+```
+
+**4. Run the bridge (WSL terminal B)**
+
+```bash
+ros2 launch quest_teleop quest_bridge.launch.py
+```
+
+In the Quest Browser open `http://localhost:8080/`. Do not start the session yet.
+
+**5. Switch to the position controller (WSL terminal C)**
+
+```bash
 ros2 control switch_controllers --deactivate scaled_joint_trajectory_controller \
   --activate forward_position_controller
-ros2 launch quest_teleop quest_bridge.launch.py &
-ros2 run quest_teleop quest_teleop --ros-args -p mode:=hardware \
-  -p scale:=0.5 -p v_max:=0.10 -p max_joint_speed:=0.5
 ```
+
+If the `ros2` CLI hangs (it can under WSL mirrored networking), use this script instead.
+It only switches when the trajectory controller is active and the position controller is
+inactive, and prints the final states:
+
+```bash
+python3 - <<'PY'
+import rclpy
+from controller_manager_msgs.srv import ListControllers, SwitchController
+
+rclpy.init()
+node = rclpy.create_node("select_ur5_position_controller")
+old = "scaled_joint_trajectory_controller"
+new = "forward_position_controller"
+
+def call(service, name, request):
+    client = node.create_client(service, "/controller_manager/" + name)
+    if not client.wait_for_service(timeout_sec=5):
+        raise RuntimeError(f"Service unavailable: {name}")
+    future = client.call_async(request)
+    rclpy.spin_until_future_complete(node, future, timeout_sec=8)
+    if not future.done():
+        raise RuntimeError(f"No reply from {name}. Check states before retrying.")
+    return future.result()
+
+def states():
+    reply = call(ListControllers, "list_controllers", ListControllers.Request())
+    return {c.name: c.state for c in reply.controller}
+
+try:
+    current = states()
+    if current.get(new) == "inactive" and current.get(old) == "active":
+        request = SwitchController.Request()
+        request.deactivate_controllers = [old]
+        request.activate_controllers = [new]
+        request.strictness = SwitchController.Request.STRICT
+        request.timeout.sec = 5
+        print("Switch accepted:", call(SwitchController, "switch_controller", request).ok)
+        current = states()
+    for name in (old, new):
+        print(name, current.get(name, "not loaded"))
+    if current.get(new) != "active":
+        print("Check the pendant program and driver log. Active controllers:",
+              [name for name, state in current.items() if state == "active"])
+finally:
+    node.destroy_node()
+    rclpy.shutdown()
+PY
+```
+
+Expected: `scaled_joint_trajectory_controller inactive`, `forward_position_controller active`.
+
+**6. Run the teleop (WSL terminal C)**
+
+```bash
+ros2 run quest_teleop quest_teleop --ros-args -p mode:=hardware \
+  -p scale:=0.3 -p v_max:=0.05 -p w_max:=0.3 -p max_joint_speed:=0.3 \
+  -p enable_orientation:=false -p z_min:=0.20
+```
+
+These are the conservative first-run values: position only, 5 cm/s, the tool flange kept
+20 cm above the base plane (the clamp applies to the flange, not the gripper tip). Raise them
+step by step once the arm behaves, for example `enable_orientation:=true`, then
+`scale:=0.5 v_max:=0.10 max_joint_speed:=0.5`.
+
+In the headset press **Start AR (passthrough)** with the squeeze released, standing facing UR
+`base` +x (see section 3). Hold squeeze to move the arm, release to freeze it.
+
+**7. Stop and hand back to the trajectory controller**
+
+Release the squeeze and stop the teleop node (Ctrl+C in terminal C). Then switch back:
+
+```bash
+ros2 control switch_controllers --deactivate forward_position_controller \
+  --activate scaled_joint_trajectory_controller
+```
+
+(or run the script above with `old` and `new` swapped). Then stop the pendant program.
+Switch back before using `joint_goal_smoke_test` or any other trajectory command.
+After a protective stop or e-stop: stop the teleop node *before* clearing the stop and pressing
+Play again, then restart it so it starts from the measured pose.
 
 Safety built in: squeeze is a dead-man switch; stale Quest data (>0.25 s)
 opens the clutch; tool goal clamped to a workspace shell; Cartesian speed
 capped by `v_max`/`w_max`; per-joint step capped by `max_joint_speed`.
-Keep a hand on the teach-pendant e-stop. Confirm the command topic and
-controller name match the course-provided driver config.
+The pendant speed slider does not limit this controller, so these parameters are the
+speed limits. Keep a hand (or a second person's) on the teach-pendant e-stop.
 
 ## Tests
 
