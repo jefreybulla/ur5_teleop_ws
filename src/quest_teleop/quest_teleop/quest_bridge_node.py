@@ -11,19 +11,25 @@ origin = floor below the headset at session start for ``local-floor``):
     /quest/head/pose     geometry_msgs/PoseStamped
     /quest/rtt_ms        std_msgs/Float32   page <-> bridge round-trip time
     TF: frame_id -> quest_<hand>_grip, frame_id -> quest_head
+
+Teleop mode display: subscribes /quest_teleop/orientation_lock_state
+(std_msgs/Bool, latched, published by quest_teleop) and pushes the mode to the
+page, which shows it in the headset: 'standard', 'orientation_lock', or
+'unknown' while no teleop node publishes that topic.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from typing import Dict
+from typing import Dict, Optional
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, TransformStamped, TwistStamped
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import Joy
-from std_msgs.msg import Float32
+from std_msgs.msg import Bool, Float32
 from tf2_ros import TransformBroadcaster
 
 from quest_teleop.pose_server import PoseServer
@@ -32,6 +38,7 @@ from quest_teleop.protocol import (
 )
 
 HANDS = ('right', 'left')
+LOCK_STATE_TOPIC = '/quest_teleop/orientation_lock_state'
 
 
 class QuestBridge(Node):
@@ -74,6 +81,27 @@ class QuestBridge(Node):
         )
         self.server.start()
         self.create_timer(2.0, self._report)
+
+        # Teleop mode -> page (label in the headset).
+        self._lock_active: Optional[bool] = None
+        self.create_subscription(
+            Bool, LOCK_STATE_TOPIC, self._on_lock_state,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_timer(0.5, self._update_mode)
+        self._update_mode()
+
+    def _on_lock_state(self, msg: Bool) -> None:
+        self._lock_active = bool(msg.data)
+        self._update_mode()
+
+    def _update_mode(self) -> None:
+        if self.count_publishers(LOCK_STATE_TOPIC) == 0:
+            self._lock_active = None      # teleop node not running
+        if self._lock_active is None:
+            mode = 'unknown'
+        else:
+            mode = 'orientation_lock' if self._lock_active else 'standard'
+        self.server.set_status(mode=mode)
 
     # Called from the server thread.
     def _on_frame(self, frame: QuestFrame) -> None:

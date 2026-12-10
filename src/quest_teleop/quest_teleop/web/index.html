@@ -19,6 +19,7 @@
   .ok { color: #6c6; } .bad { color: #e66; } .warn { color: #db5; }
   pre { background: #1b1b1b; padding: 10px; border-radius: 6px; font-size: 13px; }
   .hint { color: #888; font-size: 13px; max-width: 760px; }
+  .mode { display: inline-block; padding: 2px 10px; border-radius: 5px; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -35,6 +36,7 @@
   <tr><td>Frames sent</td><td id="frames">0</td></tr>
   <tr><td>Send rate</td><td id="rate">–</td></tr>
   <tr><td>Round trip</td><td id="rtt">–</td></tr>
+  <tr><td>Teleop mode</td><td><span id="mode" class="mode">–</span></td></tr>
 </table>
 
 <pre id="pose">no controller pose yet</pre>
@@ -43,6 +45,9 @@
   Inside the headset the view is tinted: <b>green</b> = squeeze (grip) held on either controller
   (clutch engaged for the hand the teleop node uses; add <code>?hand=left</code> or
   <code>?hand=right</code> to the URL to tint for one hand only), <b>red</b> = WebSocket disconnected (robot will not move).
+  A label just above your line of sight shows the teleop mode: <b style="color:#4f9cf0">STANDARD</b>
+  (position + orientation), <b style="color:#f0b429">ORIENTATION LOCKED</b> (translation only, tool
+  orientation held), or <b>NO TELEOP</b> when the teleop node is not running. Press A/X to toggle.
   Poses are sent in WebXR axes (x right, y up, z back); the ROS bridge converts them to REP-103.
 </p>
 
@@ -53,6 +58,7 @@
 let ws = null;
 let wsOpen = false;
 let lastRtt = null;
+let teleopMode = 'unknown';   // pushed by the bridge: standard | orientation_lock | unknown
 const $ = (id) => document.getElementById(id);
 
 function connectWs() {
@@ -61,6 +67,7 @@ function connectWs() {
   ws.onopen = () => { wsOpen = true; setStatus('ws', 'connected', 'ok'); };
   ws.onclose = () => {
     wsOpen = false; setStatus('ws', 'disconnected — retrying', 'bad');
+    setMode('unknown');
     setTimeout(connectWs, 1000);
   };
   ws.onerror = () => {};
@@ -69,6 +76,8 @@ function connectWs() {
     if (m.type === 'pong' && typeof m.t === 'number') {
       lastRtt = performance.now() - m.t;
       $('rtt').textContent = `${lastRtt.toFixed(1)} ms`;
+    } else if (m.type === 'status' && typeof m.mode === 'string') {
+      setMode(m.mode);
     }
   };
 }
@@ -76,6 +85,120 @@ function send(obj) { if (wsOpen) ws.send(JSON.stringify(obj)); }
 setInterval(() => send({ type: 'ping', t: performance.now() }), 500);
 
 function setStatus(id, text, cls) { const el = $(id); el.textContent = text; el.className = cls || ''; }
+
+// ------------------------------------------------------------------ teleop mode
+const MODES = {
+  standard:         { label: 'STANDARD',           sub: 'position + orientation · A/X to lock',
+                      bg: '#2f7fe0', fg: '#ffffff' },
+  orientation_lock: { label: 'ORIENTATION LOCKED', sub: 'translation only · A/X to unlock',
+                      bg: '#f0b429', fg: '#1a1200', padlock: true },
+  unknown:          { label: 'NO TELEOP',          sub: 'teleop node not running',
+                      bg: '#3a3a3a', fg: '#bbbbbb' },
+};
+function setMode(mode) {
+  teleopMode = MODES[mode] ? mode : 'unknown';
+  const m = MODES[teleopMode], el = $('mode');
+  el.textContent = m.label; el.style.background = m.bg; el.style.color = m.fg;
+}
+setMode('unknown');
+
+// ------------------------------------------------------------------ in-headset mode label
+// A textured quad fixed to the head, 1.5 m ahead and a little above the line of sight,
+// drawn with each eye's projection (a proper stereo object). Purely cosmetic: any error
+// here disables the label and never affects pose streaming.
+const HUD = { dist: 1.5, up: 0.38, w: 0.72, h: 0.18 };   // metres in viewer space (~27 x 7 deg)
+let hud = null;
+
+function initHud() {
+  const vsrc = `attribute vec2 a; uniform mat4 P, V, M; uniform vec4 r; varying vec2 uv;
+    void main() { uv = vec2(a.x, 1.0 - a.y);
+      gl_Position = P * V * M * vec4(mix(r.xy, r.zw, a), ${(-HUD.dist).toFixed(3)}, 1.0); }`;
+  const fsrc = `precision mediump float; varying vec2 uv; uniform sampler2D t;
+    void main() { gl_FragColor = texture2D(t, uv); }`;
+  const shader = (type, src) => {
+    const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
+    return o;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, vsrc));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fsrc));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024; canvas.height = 256;   // same 4:1 aspect as the quad
+  const loc = (n) => gl.getUniformLocation(prog, n);
+  hud = { prog, buf, tex, canvas, drawn: null, aLoc: gl.getAttribLocation(prog, 'a'),
+          P: loc('P'), V: loc('V'), M: loc('M'), r: loc('r'), t: loc('t') };
+}
+
+function drawPadlock(c, x, y, s, color) {   // vector padlock, top-left (x, y), size s
+  c.strokeStyle = color; c.fillStyle = color; c.lineWidth = s * 0.13;
+  c.beginPath();
+  c.moveTo(x + s * 0.23, y + s * 0.5); c.lineTo(x + s * 0.23, y + s * 0.42);
+  c.arc(x + s / 2, y + s * 0.42, s * 0.27, Math.PI, 0); c.lineTo(x + s * 0.77, y + s * 0.5);
+  c.stroke();
+  c.fillRect(x + s * 0.1, y + s * 0.5, s * 0.8, s * 0.5);
+}
+
+function renderHudTexture(mode, clutch) {
+  const key = `${mode}|${clutch}`;
+  if (hud.drawn === key) return;   // re-upload only when the mode or clutch changes
+  hud.drawn = key;
+  const m = MODES[mode], c = hud.canvas.getContext('2d'), W = hud.canvas.width, H = hud.canvas.height;
+  c.clearRect(0, 0, W, H);
+  c.beginPath();
+  if (c.roundRect) c.roundRect(10, 10, W - 20, H - 20, 40); else c.rect(10, 10, W - 20, H - 20);
+  c.globalAlpha = 0.92; c.fillStyle = m.bg; c.fill(); c.globalAlpha = 1.0;
+  if (clutch) { c.lineWidth = 16; c.strokeStyle = '#3ddc84'; c.stroke(); }   // green rim = clutch engaged
+  let x = 60;
+  if (m.padlock) { drawPadlock(c, x, 52, 110, m.fg); x += 150; }
+  c.fillStyle = m.fg; c.textBaseline = 'alphabetic';
+  c.font = 'bold 80px system-ui, sans-serif'; c.fillText(m.label, x, 140, W - x - 40);
+  c.globalAlpha = 0.85; c.font = '48px system-ui, sans-serif'; c.fillText(m.sub, x, 210, W - x - 40);
+  c.globalAlpha = 1.0;
+  gl.bindTexture(gl.TEXTURE_2D, hud.tex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, hud.canvas);
+}
+
+function drawHud(viewer, layer, clutch) {
+  if (!hud || !viewer) return;
+  renderHudTexture(teleopMode, clutch);
+  gl.useProgram(hud.prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, hud.buf);
+  gl.enableVertexAttribArray(hud.aLoc);
+  gl.vertexAttribPointer(hud.aLoc, 2, gl.FLOAT, false, 0, 0);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hud.tex); gl.uniform1i(hud.t, 0);
+  gl.uniform4f(hud.r, -HUD.w / 2, HUD.up - HUD.h / 2, HUD.w / 2, HUD.up + HUD.h / 2);
+  gl.uniformMatrix4fv(hud.M, false, viewer.transform.matrix);   // head-locked: viewer -> ref space
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  for (const view of viewer.views) {
+    const vp = layer.getViewport(view);
+    if (!vp) continue;
+    gl.viewport(vp.x, vp.y, vp.width, vp.height);
+    gl.uniformMatrix4fv(hud.P, false, view.projectionMatrix);
+    gl.uniformMatrix4fv(hud.V, false, view.transform.inverse.matrix);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  gl.disable(gl.BLEND);
+}
+
+function disableHud(e) {
+  hud = null;
+  send({ type: 'log', msg: `mode label disabled: ${e && e.message}` });
+}
 
 // ------------------------------------------------------------------ WebXR
 let session = null, refSpace = null, gl = null, refSpaceType = '';
@@ -125,7 +248,8 @@ async function startSession(mode) {
     send({ type: 'log', msg: `session setup failed: ${e.message}` });
     session.end(); session = null; return;
   }
-  session.addEventListener('end', () => { session = null; setStatus('sess', 'ended'); });
+  try { initHud(); send({ type: 'log', msg: 'mode label ready' }); } catch (e) { disableHud(e); }
+  session.addEventListener('end', () => { session = null; hud = null; setStatus('sess', 'ended'); });
   setStatus('sess', `${mode} (${refSpaceType})`, 'ok');
   send({ type: 'log', msg: `session started: ${mode}, ref space ${refSpaceType}` });
   session.requestAnimationFrame(onXRFrame);
@@ -185,6 +309,7 @@ function onXRFrame(t, frame) {
   else if (clutch) gl.clearColor(0.0, 0.4, 0.0, isAR ? 0.25 : 1.0);
   else gl.clearColor(0.08, 0.08, 0.08, isAR ? 0.0 : 1.0);
   gl.clear(gl.COLOR_BUFFER_BIT);
+  if (hud) { try { drawHud(viewer, layer, clutch && wsOpen); } catch (e) { disableHud(e); } }
 
   updatePanel(msg);
 }

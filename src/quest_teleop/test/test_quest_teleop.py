@@ -179,7 +179,9 @@ def test_server_end_to_end_with_fake_quest():
     server = PoseServer(frames.append, host='127.0.0.1', port=port, log=lambda s: None)
     server.start()
     try:
-        html = urllib.request.urlopen(f'http://127.0.0.1:{port}/').read().decode()
+        resp = urllib.request.urlopen(f'http://127.0.0.1:{port}/')
+        assert resp.headers.get('Cache-Control') == 'no-store'   # page updates must show up
+        html = resp.read().decode()
         assert 'navigator.xr' in html
         sent = asyncio.run(fake_run(f'ws://127.0.0.1:{port}/ws', 72.0, 1.0, 0.1, 8.0))
         time.sleep(0.2)
@@ -345,3 +347,48 @@ def test_lock_persists_across_clutch_and_reanchor_has_no_jump():
     # ...and from there the controller drives orientation again (relative).
     _, r_new = m.target([0.35, 0.2, 1.1], rot_z(0.2) @ r_c)
     assert rotation_angle(r_new @ r0.T) == pytest.approx(0.2)
+
+
+# ------------------------------------------------------- teleop mode display
+def test_page_knows_every_teleop_mode():
+    from pathlib import Path
+    html = (Path(__file__).parents[1] / 'quest_teleop/web/index.html').read_text()
+    for name in ('standard:', 'orientation_lock:', 'unknown:'):
+        assert name in html
+
+
+def test_server_pushes_teleop_mode_and_still_receives_poses():
+    """set_status() reaches the page; new pages get the latest status; poses still flow."""
+    import json
+
+    import aiohttp
+
+    frames = []
+    port = _free_port()
+    server = PoseServer(frames.append, host='127.0.0.1', port=port, log=lambda s: None)
+    server.start()
+    pose = {'type': 'pose', 'seq': 0, 't_client_ms': 0.0, 'rtt_ms': None,
+            'ref_space': 'local-floor', 'controllers': {'right': {
+                'grip': {'p': [0.0, 1.0, 0.0], 'q': [0.0, 0.0, 0.0, 1.0]}}}}
+
+    async def page():
+        got = []
+        async with aiohttp.ClientSession() as s:
+            async with s.ws_connect(f'ws://127.0.0.1:{port}/ws') as ws:
+                got.append(json.loads((await ws.receive(timeout=2.0)).data))   # on connect
+                await ws.send_str(json.dumps(pose))
+                server.set_status(mode='orientation_lock')   # as the ROS thread would
+                server.set_status(mode='orientation_lock')   # unchanged: not re-sent
+                got.append(json.loads((await ws.receive(timeout=2.0)).data))
+                await ws.send_str(json.dumps(pose))
+                await asyncio.sleep(0.2)
+        return got
+
+    try:
+        server.set_status(mode='standard')
+        got = asyncio.run(page())
+    finally:
+        server.stop()
+    assert got == [{'type': 'status', 'mode': 'standard'},
+                   {'type': 'status', 'mode': 'orientation_lock'}]
+    assert len(frames) == 2 and server.bad_frames == 0

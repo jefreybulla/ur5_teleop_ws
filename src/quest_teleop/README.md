@@ -175,6 +175,13 @@ the captured orientation. Design notes: [ur5_orientation_lock.md](../ur5_kinemat
   `enable_orientation:=false`, which re-captures the orientation at every grip).
 - Toggling while the squeeze is held re-anchors the relative mapping at the last goal, so the target
   does not jump; after unlocking, controller rotations apply relative to the locked orientation.
+- **Mode label in the headset.** A label floats just above your line of sight:
+  blue **STANDARD** (position + orientation), amber **ORIENTATION LOCKED** with a padlock
+  (translation only), or grey **NO TELEOP** while no teleop node is running. A green rim means
+  the clutch is engaged. The 2D page shows the same in its *Teleop mode* row. The bridge reads
+  `/quest_teleop/orientation_lock_state` and pushes the mode to the page; the bridge log prints
+  `[page] mode label ready` when a session starts (or `mode label disabled: ...` if the headset
+  browser cannot draw it, in which case streaming carries on without the label).
 - Without the headset (e.g. with `fake_quest`):
   `ros2 topic pub --once /quest_teleop/set_orientation_lock std_msgs/msg/Bool "{data: true}"`
 - State (latched): `ros2 topic echo /quest_teleop/orientation_lock_state`
@@ -341,11 +348,12 @@ python3 -m colcon test --packages-select quest_teleop ur5_kinematics
 colcon test-result --verbose
 ```
 
-21 tests: frame conversion, clutch mapping, workspace clamping, a closed-loop
+23 tests: frame conversion, clutch mapping, workspace clamping, a closed-loop
 resolved-rates tracking test, parser tolerance for null/NaN values, an end-to-end
 WebSocket test with `fake_quest`, and orientation-lock tests (capture/hold, button edge,
 error metrics, closed-loop position tracking with the orientation held, disturbance
-rejection, persistence across re-grips and no-jump re-anchoring). `colcon test` on both packages reports 17 tests
+rejection, persistence across re-grips and no-jump re-anchoring), and the mode label feed
+(server pushes the mode to the page while poses keep flowing). `colcon test` on both packages reports 17 tests
 (14 here + 3 flake8/pep257/copyright tests of `ur5_kinematics`, of which copyright is skipped).
 
 ## Troubleshooting

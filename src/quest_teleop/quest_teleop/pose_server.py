@@ -2,6 +2,8 @@
 
 Serves ``web/index.html`` and accepts pose frames on ``/ws``. One server
 handles both so the WebSocket is always same-origin (wss:// when HTTPS).
+``set_status()`` pushes ``{"type": "status", ...}`` to every connected page
+(the teleop mode shown in the headset); a new page gets the latest status.
 
 Standalone use, handy for checking the page/emulator without ROS:
 
@@ -17,7 +19,7 @@ import os
 import ssl
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Dict, Optional, Set
 
 from aiohttp import WSMsgType, web
 
@@ -53,19 +55,29 @@ class PoseServer:
         self._ready = threading.Event()
         self._start_error: Optional[BaseException] = None
         self.clients = 0
+        self._sockets: Set[web.WebSocketResponse] = set()
+        self._status: Dict[str, Any] = {}
+        self._status_lock = threading.Lock()
         self.frames_received = 0
         self.bad_frames = 0
 
     # ---------------------------------------------------------------- HTTP
     async def _index(self, _request: web.Request) -> web.StreamResponse:
-        return web.FileResponse(os.path.join(self._web_dir, 'index.html'))
+        # no-store: the Quest Browser otherwise keeps serving a stale cached page after
+        # an update, even across reloads, so page changes silently don't show up.
+        return web.FileResponse(os.path.join(self._web_dir, 'index.html'),
+                                headers={'Cache-Control': 'no-store'})
 
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=5.0, max_msg_size=1 << 20)
         await ws.prepare(request)
         self.clients += 1
         self._log(f'WebXR client connected from {request.remote} ({self.clients} total)')
+        self._sockets.add(ws)
         try:
+            status = self._status_message()
+            if status is not None:
+                await ws.send_str(status)
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
                     continue
@@ -94,9 +106,37 @@ class PoseServer:
                 elif kind == 'log':
                     self._log(f'[page] {data.get("msg")}')
         finally:
+            self._sockets.discard(ws)
             self.clients -= 1
             self._log(f'WebXR client disconnected ({self.clients} remaining)')
         return ws
+
+    # -------------------------------------------------------------- status
+    def _status_message(self) -> Optional[str]:
+        with self._status_lock:
+            if not self._status:
+                return None
+            return json.dumps({'type': 'status', **self._status})
+
+    def set_status(self, **fields: Any) -> None:
+        """Update status fields; push them to all pages if they changed (thread-safe)."""
+        with self._status_lock:
+            if all(self._status.get(k) == v for k, v in fields.items()):
+                return
+            self._status.update(fields)
+        msg = self._status_message()
+        loop = self._loop
+        if msg is not None and loop is not None and loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._broadcast(msg), loop)
+
+    async def _broadcast(self, msg: str) -> None:
+        for ws in list(self._sockets):
+            if ws.closed:
+                continue
+            try:
+                await ws.send_str(msg)
+            except (ConnectionError, RuntimeError):
+                pass   # page went away; its handler cleans up
 
     def _make_app(self) -> web.Application:
         app = web.Application()

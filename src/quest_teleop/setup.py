@@ -9,8 +9,7 @@ setup(
     name=package_name,
     version='0.1.0',
     packages=find_packages(exclude=['test']),
-    package_data={package_name: ['web/*']},
-    include_package_data=True,
+    package_data={package_name: ['web/*']},   # serves web/index.html (see pose_server.py)
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
