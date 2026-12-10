@@ -29,6 +29,12 @@ def generate_launch_description() -> LaunchDescription:
                                           '(3 = A/X, -1 = disabled)'),
         DeclareLaunchArgument('orientation_lock_on_start', default_value='false',
                               description='Start with the orientation lock on'),
+        # Position lock (mode 3: orientation-only teleop holding the captured tool position).
+        DeclareLaunchArgument('position_lock_button', default_value='4',
+                              description='Joy button toggling position lock '
+                                          '(4 = B/Y, -1 = disabled)'),
+        DeclareLaunchArgument('position_lock_on_start', default_value='false',
+                              description='Start with the position lock on'),
     ]
     # Robot model + RViz + idle joint publisher from ur5_kinematics.
     robot_viz = IncludeLaunchDescription(
@@ -59,6 +65,10 @@ def generate_launch_description() -> LaunchDescription:
                 LaunchConfiguration('orientation_lock_button'), value_type=int),
             'orientation_lock_on_start': ParameterValue(
                 LaunchConfiguration('orientation_lock_on_start'), value_type=bool),
+            'position_lock_button': ParameterValue(
+                LaunchConfiguration('position_lock_button'), value_type=int),
+            'position_lock_on_start': ParameterValue(
+                LaunchConfiguration('position_lock_on_start'), value_type=bool),
         }],
     )
     return LaunchDescription(args + [robot_viz, bridge, teleop])

@@ -47,7 +47,9 @@
   <code>?hand=right</code> to the URL to tint for one hand only), <b>red</b> = WebSocket disconnected (robot will not move).
   A label just above your line of sight shows the teleop mode: <b style="color:#4f9cf0">STANDARD</b>
   (position + orientation), <b style="color:#f0b429">ORIENTATION LOCKED</b> (translation only, tool
-  orientation held), or <b>NO TELEOP</b> when the teleop node is not running. Press A/X to toggle.
+  orientation held), <b style="color:#b07cf0">POSITION LOCKED</b> (rotation only, tool position held),
+  or <b>NO TELEOP</b> when the teleop node is not running. Press A/X to toggle the orientation lock,
+  B/Y to toggle the position lock.
   Poses are sent in WebXR axes (x right, y up, z back); the ROS bridge converts them to REP-103.
 </p>
 
@@ -58,7 +60,7 @@
 let ws = null;
 let wsOpen = false;
 let lastRtt = null;
-let teleopMode = 'unknown';   // pushed by the bridge: standard | orientation_lock | unknown
+let teleopMode = 'unknown';   // pushed by the bridge: standard | orientation_lock | position_lock | unknown
 const $ = (id) => document.getElementById(id);
 
 function connectWs() {
@@ -88,10 +90,12 @@ function setStatus(id, text, cls) { const el = $(id); el.textContent = text; el.
 
 // ------------------------------------------------------------------ teleop mode
 const MODES = {
-  standard:         { label: 'STANDARD',           sub: 'position + orientation · A/X to lock',
+  standard:         { label: 'STANDARD',           sub: 'position + orientation · A/X or B/Y to lock',
                       bg: '#2f7fe0', fg: '#ffffff' },
   orientation_lock: { label: 'ORIENTATION LOCKED', sub: 'translation only · A/X to unlock',
                       bg: '#f0b429', fg: '#1a1200', padlock: true },
+  position_lock:    { label: 'POSITION LOCKED',    sub: 'rotation only · B/Y to unlock',
+                      bg: '#8a4fd8', fg: '#ffffff', padlock: true },
   unknown:          { label: 'NO TELEOP',          sub: 'teleop node not running',
                       bg: '#3a3a3a', fg: '#bbbbbb' },
 };

@@ -177,17 +177,40 @@ the captured orientation. Design notes: [ur5_orientation_lock.md](../ur5_kinemat
   does not jump; after unlocking, controller rotations apply relative to the locked orientation.
 - **Mode label in the headset.** A label floats just above your line of sight:
   blue **STANDARD** (position + orientation), amber **ORIENTATION LOCKED** with a padlock
-  (translation only), or grey **NO TELEOP** while no teleop node is running. A green rim means
+  (translation only), purple **POSITION LOCKED** with a padlock (rotation only, see below), or grey
+  **NO TELEOP** while no teleop node is running. A green rim means
   the clutch is engaged. The 2D page shows the same in its *Teleop mode* row. The bridge reads
-  `/quest_teleop/orientation_lock_state` and pushes the mode to the page; the bridge log prints
+  `/quest_teleop/mode` and pushes the mode to the page; the bridge log prints
   `[page] mode label ready` when a session starts (or `mode label disabled: ...` if the headset
   browser cannot draw it, in which case streaming carries on without the label).
 - Without the headset (e.g. with `fake_quest`):
   `ros2 topic pub --once /quest_teleop/set_orientation_lock std_msgs/msg/Bool "{data: true}"`
 - State (latched): `ros2 topic echo /quest_teleop/orientation_lock_state`
-- `/quest_teleop/metrics` = `[pos err m, orient err rad, manipulability, lock on (1/0), tool-z pointing err rad]`
+- `/quest_teleop/metrics` = `[pos err m, orient err rad, manipulability, orientation lock on (1/0),
+  tool-z pointing err rad, position lock on (1/0)]`
 - Launch args: `orientation_lock_button:=3` (Joy index, `-1` disables the button),
   `orientation_lock_on_start:=true` to start locked.
+
+### Position lock (mode 3, orientation-only teleop)
+
+Press **B** (right hand) / **Y** (left hand) to toggle the position lock. When it switches on, the
+node captures the current tool position `p_d = p(q)` and holds it: the controller only drives the
+tool *orientation*, so the tool rotates in place about the flange, and moving your hand does nothing.
+As with the orientation lock, the resolved-rates step is unchanged; it receives `p_d` as the goal
+position every tick and its position feedback pulls any drift back. Design notes:
+[ur5_position_lock.md](../ur5_kinematics/ur5_kinematics/ur5_position_lock.md).
+
+- The two locks are mutually exclusive: B/Y while orientation-locked switches straight to the
+  position lock, and A/X while position-locked switches to the orientation lock.
+- The lock survives clutch release / re-grip; toggling while the squeeze is held re-anchors at the
+  last goal (no jump); after unlocking, controller translations apply relative to the locked position.
+- Needs `enable_orientation:=true`; otherwise the controller drives nothing in this mode.
+- Without the headset:
+  `ros2 topic pub --once /quest_teleop/set_position_lock std_msgs/msg/Bool "{data: true}"`
+- State (latched): `ros2 topic echo /quest_teleop/position_lock_state`, or the mode name
+  (`standard | orientation_lock | position_lock`) on `ros2 topic echo /quest_teleop/mode`.
+- Launch args: `position_lock_button:=4` (Joy index, `-1` disables the button),
+  `position_lock_on_start:=true` to start locked.
 
 ## 4. Real UR5 (after the sim test works)
 
@@ -314,6 +337,11 @@ Press **A/X** to unlock: controller rotation then applies, relative to the locke
 `enable_orientation:=true` here: with `false` the unlocked mode is position-only too, so
 toggling the lock shows almost no difference.
 
+To test the position lock (mode 3), swap the last parameter for `-p position_lock_on_start:=true`.
+The first grip then only rotates the tool in place while its flange position is held; keep
+`w_max` low, because large rotations about the flange swing the wrist joints a long way. Press
+**B/Y** to unlock (translation resumes from the locked position, no jump).
+
 In the headset press **Start AR (passthrough)** with the squeeze released, standing facing UR
 `base` +x (see section 3). Hold squeeze to move the arm, release to freeze it.
 
@@ -348,11 +376,12 @@ python3 -m colcon test --packages-select quest_teleop ur5_kinematics
 colcon test-result --verbose
 ```
 
-23 tests: frame conversion, clutch mapping, workspace clamping, a closed-loop
+39 tests: frame conversion, clutch mapping, workspace clamping, a closed-loop
 resolved-rates tracking test, parser tolerance for null/NaN values, an end-to-end
 WebSocket test with `fake_quest`, and orientation-lock tests (capture/hold, button edge,
 error metrics, closed-loop position tracking with the orientation held, disturbance
-rejection, persistence across re-grips and no-jump re-anchoring), and the mode label feed
+rejection, persistence across re-grips and no-jump re-anchoring), the same set for the position
+lock plus the mode-switching rule, and the mode label feed
 (server pushes the mode to the page while poses keep flowing). `colcon test` on both packages reports 17 tests
 (14 here + 3 flake8/pep257/copyright tests of `ur5_kinematics`, of which copyright is skipped).
 

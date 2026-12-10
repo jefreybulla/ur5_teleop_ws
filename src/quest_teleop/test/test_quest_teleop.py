@@ -349,12 +349,151 @@ def test_lock_persists_across_clutch_and_reanchor_has_no_jump():
     assert rotation_angle(r_new @ r0.T) == pytest.approx(0.2)
 
 
+# --------------------------------------------------- position lock (mode 3)
+def test_position_lock_holds_captured_position():
+    from quest_teleop.position_lock import PositionLock
+
+    lock = PositionLock()
+    p_mapped = RNG.normal(size=3)
+    assert not lock.active and lock.p_locked is None
+    assert np.allclose(lock.desired_position(p_mapped), p_mapped)
+
+    p0 = RNG.normal(size=3)
+    lock.activate(p0)
+    p0_copy = p0.copy()
+    p0[:] = 0.0                            # captured copy must not alias the input
+    assert lock.active and np.allclose(lock.p_locked, p0_copy)
+    for _ in range(5):                     # controller position is ignored
+        assert np.allclose(lock.desired_position(RNG.normal(size=3)), p0_copy)
+    lock.deactivate()
+    assert not lock.active
+    assert np.allclose(lock.desired_position(p_mapped), p_mapped)
+
+
+@pytest.mark.parametrize('current, want_o, want_p, expected', [
+    ('standard', None, None, 'standard'),
+    ('standard', True, None, 'orientation_lock'),
+    ('standard', None, True, 'position_lock'),
+    ('standard', False, False, 'standard'),             # already unlocked: no-op
+    ('orientation_lock', False, None, 'standard'),
+    ('orientation_lock', None, True, 'position_lock'),   # mutually exclusive
+    ('orientation_lock', None, False, 'orientation_lock'),
+    ('position_lock', None, False, 'standard'),
+    ('position_lock', True, None, 'orientation_lock'),
+    ('position_lock', False, None, 'position_lock'),
+    ('position_lock', True, False, 'orientation_lock'),
+    ('standard', True, True, 'position_lock'),           # both requested: position wins
+])
+def test_next_mode(current, want_o, want_p, expected):
+    from quest_teleop.modes import next_mode
+    assert next_mode(current, want_o, want_p) == expected
+
+
+def test_closed_loop_position_lock_tracks_orientation_only():
+    """Controller translates AND rotates; with the lock the tool only rotates in place."""
+    from ur5_kinematics.resolved_rates import resolved_rates_step
+    from quest_teleop.orientation_lock import pose_errors
+    from quest_teleop.position_lock import PositionLock
+
+    dt, params, q, fk = _lock_setup()
+    p0, r0 = fk(q)
+    lock = PositionLock()
+    lock.activate(p0)                                 # p_d = p(q0)
+    m = ClutchMapper(alignment_rotation(0.0))
+    m.engage([0, 0, 1.0], np.eye(3), p0, r0)
+
+    max_eps_p = 0.0
+    n = int(4.0 / dt)
+    for k in range(n):
+        s = k / (n - 1)
+        # 12 cm x, -8 cm y, 6 cm z, while the controller yaws 30 and rolls 25 deg
+        p_c = np.array([0.12 * s, -0.08 * s, 1.0 + 0.06 * s])
+        r_c = rot_z(math.radians(30) * s) @ quat_to_rotm(
+            [math.sin(math.radians(25) / 2 * s), 0, 0, math.cos(math.radians(25) / 2 * s)])
+        p_mapped, r_goal = m.target(p_c, r_c)
+        p_goal = lock.desired_position(p_mapped)
+        assert np.allclose(p_goal, p0)                # no new position target
+        step = resolved_rates_step(q, {'p': p_goal, 'R': r_goal}, params)
+        if not step.at_goal:
+            q = q + clip_joint_step(step.q - q, 1.0 * dt)
+        p, _ = fk(q)
+        max_eps_p = max(max_eps_p, float(np.linalg.norm(p - p0)))
+
+    for _ in range(int(2.0 / dt)):                    # settle on the final target
+        step = resolved_rates_step(q, {'p': p0, 'R': r_goal}, params)
+        if step.at_goal:
+            break
+        q = q + clip_joint_step(step.q - q, 1.0 * dt)
+    p, r = fk(q)
+    eps_p, eps_r, _ = pose_errors(p0, r_goal, p, r)
+    assert rotation_angle(r_goal @ r0.T) > math.radians(30)   # the tool really turned
+    assert eps_p < 0.005
+    assert eps_r < 0.03
+    assert max_eps_p < 0.01                           # held throughout the motion
+
+
+def test_position_lock_corrects_disturbance():
+    """Position feedback drives an injected position error back toward p_d."""
+    from ur5_kinematics.resolved_rates import resolved_rates_step
+    from quest_teleop.orientation_lock import pose_errors
+    from quest_teleop.position_lock import PositionLock
+
+    dt, params, q, fk = _lock_setup()
+    p0, r0 = fk(q)
+    lock = PositionLock()
+    lock.activate(p0)
+    q = q + np.array([0.1, -0.08, 0.1, 0, 0, 0])     # arm disturbance
+    p, _ = fk(q)
+    assert np.linalg.norm(p - p0) > 0.03
+    for _ in range(int(3.0 / dt)):
+        step = resolved_rates_step(q, {'p': lock.desired_position(np.zeros(3)), 'R': r0}, params)
+        if step.at_goal:
+            break
+        q = q + clip_joint_step(step.q - q, 1.0 * dt)
+    p, r = fk(q)
+    eps_p, eps_r, _ = pose_errors(p0, r0, p, r)
+    assert eps_p < 0.005 and eps_r < 0.03
+
+
+def test_position_lock_persists_across_clutch_and_reanchor_has_no_jump():
+    """Re-grip keeps p_d; re-anchoring at the last goal on a mode switch keeps the target."""
+    from quest_teleop.position_lock import PositionLock
+
+    _, _, q, fk = _lock_setup()
+    p0, r0 = fk(q)
+    lock = PositionLock()
+    lock.activate(p0)
+    m = ClutchMapper(alignment_rotation(0.0))
+
+    # First grip, move, release, re-grip somewhere else.
+    m.engage([0, 0, 1.0], np.eye(3), p0, r0)
+    _, r_goal = m.target([0.05, 0, 1.0], rot_z(0.5))
+    m.release()
+    r_c = rot_z(0.8)
+    m.engage([0.3, 0.2, 1.1], r_c, p0 + [0.002, 0, 0], r_goal)   # tool drifted slightly
+    p_mapped, _ = m.target([0.4, 0.1, 1.2], r_c)
+    assert np.allclose(lock.desired_position(p_mapped), p0)    # still the first p_d
+
+    # Unlock while engaged: re-anchor at (controller now, last goal) -> no jump.
+    p_last, r_last = m.target([0.4, 0.1, 1.2], r_c)
+    p_last = lock.desired_position(p_last)
+    lock.deactivate()
+    m.engage([0.4, 0.1, 1.2], r_c, lock.desired_position(p_last), r_last)
+    p_new, r_new = m.target([0.4, 0.1, 1.2], r_c)
+    assert np.allclose(p_new, p0) and np.allclose(r_new, r_last)
+    # ...and from there the controller drives position again (relative).
+    p_new, _ = m.target([0.45, 0.1, 1.2], r_c)
+    assert np.allclose(p_new - p0, [0.05, 0, 0])
+
+
 # ------------------------------------------------------- teleop mode display
 def test_page_knows_every_teleop_mode():
     from pathlib import Path
+
+    from quest_teleop.modes import MODES
     html = (Path(__file__).parents[1] / 'quest_teleop/web/index.html').read_text()
-    for name in ('standard:', 'orientation_lock:', 'unknown:'):
-        assert name in html
+    for name in MODES + ('unknown',):
+        assert f'{name}:' in html
 
 
 def test_server_pushes_teleop_mode_and_still_receives_poses():

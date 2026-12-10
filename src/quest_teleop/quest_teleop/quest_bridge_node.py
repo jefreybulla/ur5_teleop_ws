@@ -12,10 +12,10 @@ origin = floor below the headset at session start for ``local-floor``):
     /quest/rtt_ms        std_msgs/Float32   page <-> bridge round-trip time
     TF: frame_id -> quest_<hand>_grip, frame_id -> quest_head
 
-Teleop mode display: subscribes /quest_teleop/orientation_lock_state
-(std_msgs/Bool, latched, published by quest_teleop) and pushes the mode to the
-page, which shows it in the headset: 'standard', 'orientation_lock', or
-'unknown' while no teleop node publishes that topic.
+Teleop mode display: subscribes /quest_teleop/mode (std_msgs/String, latched,
+published by quest_teleop) and pushes the mode to the page, which shows it in
+the headset: 'standard', 'orientation_lock', 'position_lock', or 'unknown'
+while no teleop node publishes that topic.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from geometry_msgs.msg import PoseStamped, TransformStamped, TwistStamped
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import Joy
-from std_msgs.msg import Bool, Float32
+from std_msgs.msg import Float32, String
 from tf2_ros import TransformBroadcaster
 
 from quest_teleop.pose_server import PoseServer
@@ -38,7 +38,8 @@ from quest_teleop.protocol import (
 )
 
 HANDS = ('right', 'left')
-LOCK_STATE_TOPIC = '/quest_teleop/orientation_lock_state'
+MODE_TOPIC = '/quest_teleop/mode'
+KNOWN_MODES = ('standard', 'orientation_lock', 'position_lock')
 
 
 class QuestBridge(Node):
@@ -83,25 +84,21 @@ class QuestBridge(Node):
         self.create_timer(2.0, self._report)
 
         # Teleop mode -> page (label in the headset).
-        self._lock_active: Optional[bool] = None
+        self._teleop_mode: Optional[str] = None
         self.create_subscription(
-            Bool, LOCK_STATE_TOPIC, self._on_lock_state,
+            String, MODE_TOPIC, self._on_mode,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_timer(0.5, self._update_mode)
         self._update_mode()
 
-    def _on_lock_state(self, msg: Bool) -> None:
-        self._lock_active = bool(msg.data)
+    def _on_mode(self, msg: String) -> None:
+        self._teleop_mode = msg.data if msg.data in KNOWN_MODES else None
         self._update_mode()
 
     def _update_mode(self) -> None:
-        if self.count_publishers(LOCK_STATE_TOPIC) == 0:
-            self._lock_active = None      # teleop node not running
-        if self._lock_active is None:
-            mode = 'unknown'
-        else:
-            mode = 'orientation_lock' if self._lock_active else 'standard'
-        self.server.set_status(mode=mode)
+        if self.count_publishers(MODE_TOPIC) == 0:
+            self._teleop_mode = None      # teleop node not running
+        self.server.set_status(mode=self._teleop_mode or 'unknown')
 
     # Called from the server thread.
     def _on_frame(self, frame: QuestFrame) -> None:
