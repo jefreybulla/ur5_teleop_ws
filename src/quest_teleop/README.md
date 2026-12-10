@@ -194,7 +194,7 @@ Start every WSL terminal in the workspace root with the environment sourced (as 
 Do **not** run `quest_teleop_sim.launch.py` or `joint_state_idle` at the same time: they publish
 their own `/joint_states`.
 
-**1. Start the UR driver (WSL terminal A)**
+**1. Connect to UR5 via Ethernet clable and start the UR driver (WSL terminal A)**
 
 ```bash
 ros2 launch ur_robot_driver ur_control.launch.py \
@@ -293,8 +293,19 @@ These are the conservative first-run values: position only, 5 cm/s, the tool fla
 20 cm above the base plane (the clamp applies to the flange, not the gripper tip). Raise them
 step by step once the arm behaves, for example `enable_orientation:=true`, then
 `scale:=0.5 v_max:=0.10 max_joint_speed:=0.5`.
-For position-only work with a fixed tool orientation, add `-p orientation_lock_on_start:=true`
-(or press A/X in the headset; see *Orientation lock* in section 3).
+To test the orientation lock, use this instead (see *Orientation lock* in section 3):
+
+```bash
+ros2 run quest_teleop quest_teleop --ros-args -p mode:=hardware \
+  -p scale:=0.3 -p v_max:=0.05 -p w_max:=0.3 -p max_joint_speed:=0.3 \
+  -p z_min:=0.20 -p enable_orientation:=true -p orientation_lock_on_start:=true
+```
+
+It starts locked, so the first grip only translates the tool while its orientation is held.
+Press **A/X** to unlock: controller rotation then applies, relative to the locked orientation
+(no jump). Press A/X again to re-lock at the current orientation. Keep
+`enable_orientation:=true` here: with `false` the unlocked mode is position-only too, so
+toggling the lock shows almost no difference.
 
 In the headset press **Start AR (passthrough)** with the squeeze released, standing facing UR
 `base` +x (see section 3). Hold squeeze to move the arm, release to freeze it.
