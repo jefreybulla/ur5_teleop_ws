@@ -192,3 +192,156 @@ def test_server_end_to_end_with_fake_quest():
     # fake starts at xr p = [0.1, 1.1, -0.4]  ->  ros [0.4, -0.1, 1.1]
     assert np.allclose(c.grip.p, [0.4, -0.1, 1.1])
     assert c.pressed(1)  # squeeze held at t = 0
+
+
+# ------------------------------------------------------- orientation lock mode
+def _lock_setup():
+    from ur5_kinematics.forward_kinematics import ur5_dirkin
+    from ur5_kinematics.home_pose import HOME_Q
+    from ur5_kinematics.resolved_rates import TrajectoryControlParams
+
+    dt = 1 / 50
+    params = TrajectoryControlParams(eps_p=0.003, eps_w=0.03, v_min=0.005, v_max=0.25,
+                                     w_min=0.05, w_max=1.0, lambda_p=5, lambda_w=5,
+                                     dt=dt, rho=1e-3)
+    q = np.asarray(HOME_Q, dtype=float)
+
+    def fk(q):
+        t = ur5_dirkin(q)[4][:, :, 5]
+        return t[:3, 3].copy(), t[:3, :3].copy()
+
+    return dt, params, q, fk
+
+
+def test_orientation_lock_holds_captured_rotation():
+    from quest_teleop.orientation_lock import OrientationLock
+
+    lock = OrientationLock()
+    r_mapped = quat_to_rotm(random_quat())
+    assert not lock.active
+    assert np.allclose(lock.desired_rotation(r_mapped), r_mapped)
+
+    r0 = quat_to_rotm(random_quat())
+    lock.activate(r0)
+    r0[:] = 0.0                            # captured copy must not alias the input
+    assert lock.active
+    for _ in range(5):                     # controller orientation is ignored
+        assert np.allclose(lock.desired_rotation(quat_to_rotm(random_quat())), lock.r_locked)
+    lock.deactivate()
+    assert not lock.active
+    assert np.allclose(lock.desired_rotation(r_mapped), r_mapped)
+
+
+def test_rising_edge_toggles_once_per_press():
+    from quest_teleop.orientation_lock import RisingEdge
+
+    edge = RisingEdge()
+    presses = [False, True, True, True, False, False, True, False]
+    assert [edge(p) for p in presses] == [False, True, False, False, False, False, True, False]
+
+
+def test_pose_errors_metrics():
+    from quest_teleop.orientation_lock import pose_errors
+
+    r_d = np.eye(3)
+    eps_p, eps_r, eps_axis = pose_errors([0, 0, 0], r_d, [0.03, 0.04, 0], rot_z(0.2))
+    assert eps_p == pytest.approx(0.05)
+    assert eps_r == pytest.approx(0.2)
+    assert eps_axis == pytest.approx(0.0, abs=1e-7)   # spin about tool z keeps pointing
+
+
+def test_closed_loop_orientation_lock_tracks_position_only():
+    """Controller translates AND rotates; with the lock the tool only translates."""
+    from ur5_kinematics.resolved_rates import resolved_rates_step
+    from quest_teleop.orientation_lock import OrientationLock, pose_errors
+
+    dt, params, q, fk = _lock_setup()
+    p0, r0 = fk(q)
+    lock = OrientationLock()
+    lock.activate(r0)                                 # R_d = R(q0)
+    m = ClutchMapper(alignment_rotation(0.0))
+    m.engage([0, 0, 1.0], np.eye(3), p0, r0)
+
+    max_eps_r = 0.0
+    n = int(4.0 / dt)
+    for k in range(n):
+        s = k / (n - 1)
+        # 12 cm x, -8 cm y, 6 cm z, while the controller rolls and yaws 40 deg
+        p_c = np.array([0.12 * s, -0.08 * s, 1.0 + 0.06 * s])
+        r_c = rot_z(math.radians(40) * s) @ quat_to_rotm(
+            [math.sin(0.35 * s), 0, 0, math.cos(0.35 * s)])
+        p_goal, r_mapped = m.target(p_c, r_c)
+        r_goal = lock.desired_rotation(r_mapped)
+        assert np.allclose(r_goal, r0)                # no new orientation target
+        step = resolved_rates_step(q, {'p': p_goal, 'R': r_goal}, params)
+        if not step.at_goal:
+            q = q + clip_joint_step(step.q - q, 1.0 * dt)
+        _, r = fk(q)
+        max_eps_r = max(max_eps_r, pose_errors(p_goal, r0, p0, r)[1])
+
+    for _ in range(int(2.0 / dt)):                    # settle on the final target
+        step = resolved_rates_step(q, {'p': p_goal, 'R': r0}, params)
+        if step.at_goal:
+            break
+        q = q + clip_joint_step(step.q - q, 1.0 * dt)
+    p, r = fk(q)
+    eps_p, eps_r, eps_axis = pose_errors(p_goal, r0, p, r)
+    assert np.allclose(p_goal - p0, [0.12, -0.08, 0.06])
+    assert eps_p < 0.005
+    assert eps_r < 0.03
+    assert eps_axis < 0.03
+    assert max_eps_r < 0.05                           # held throughout the motion
+
+
+def test_orientation_lock_corrects_disturbance():
+    """Orientation feedback drives an injected orientation error back toward R_d."""
+    from ur5_kinematics.resolved_rates import resolved_rates_step
+    from quest_teleop.orientation_lock import OrientationLock, pose_errors
+
+    dt, params, q, fk = _lock_setup()
+    p0, r0 = fk(q)
+    lock = OrientationLock()
+    lock.activate(r0)
+    q = q + np.array([0, 0, 0, 0.1, -0.1, 0.15])     # wrist disturbance
+    _, r = fk(q)
+    eps_before = pose_errors(p0, r0, p0, r)[1]
+    assert eps_before > 0.1
+    for _ in range(int(3.0 / dt)):
+        step = resolved_rates_step(q, {'p': p0, 'R': lock.desired_rotation(np.eye(3))}, params)
+        if step.at_goal:
+            break
+        q = q + clip_joint_step(step.q - q, 1.0 * dt)
+    p, r = fk(q)
+    eps_p, eps_r, _ = pose_errors(p0, r0, p, r)
+    assert eps_r < 0.03 and eps_p < 0.005
+
+
+def test_lock_persists_across_clutch_and_reanchor_has_no_jump():
+    """Re-grip keeps R_d; re-anchoring at the last goal on a mode switch keeps the target."""
+    from quest_teleop.orientation_lock import OrientationLock
+
+    _, _, q, fk = _lock_setup()
+    p0, r0 = fk(q)
+    lock = OrientationLock()
+    lock.activate(r0)
+    m = ClutchMapper(alignment_rotation(0.0))
+
+    # First grip, move, release, re-grip with the controller rotated.
+    m.engage([0, 0, 1.0], np.eye(3), p0, r0)
+    p_goal, _ = m.target([0.05, 0, 1.0], rot_z(0.5))
+    m.release()
+    r_c = rot_z(0.8)
+    m.engage([0.3, 0.2, 1.1], r_c, p_goal, rot_z(0.1) @ r0)   # tool drifted slightly
+    _, r_mapped = m.target([0.3, 0.2, 1.1], r_c)
+    assert np.allclose(lock.desired_rotation(r_mapped), r0)   # still the first R_d
+
+    # Unlock while engaged: re-anchor at (controller now, last goal) -> no jump.
+    p_last, r_last = m.target([0.35, 0.2, 1.1], r_c)
+    r_last = lock.desired_rotation(r_last)
+    lock.deactivate()
+    m.engage([0.35, 0.2, 1.1], r_c, p_last, lock.desired_rotation(r_last))
+    p_new, r_new = m.target([0.35, 0.2, 1.1], r_c)
+    assert np.allclose(p_new, p_last) and np.allclose(r_new, r0)
+    # ...and from there the controller drives orientation again (relative).
+    _, r_new = m.target([0.35, 0.2, 1.1], rot_z(0.2) @ r_c)
+    assert rotation_angle(r_new @ r0.T) == pytest.approx(0.2)

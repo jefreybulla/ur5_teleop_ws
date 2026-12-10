@@ -163,6 +163,25 @@ where controller +x is the direction the headset faced when the session started.
 facing `base` +x, or if "forward" feels rotated, relaunch with `operator_yaw_deg:=90` (or 180, -90).
 `operator_yaw_deg:=180` reproduces the old `base_link`-aligned mapping.
 
+### Orientation lock (position-only teleop)
+
+Press **A** (right hand) / **X** (left hand) to toggle the orientation lock. When it switches on, the
+node captures the current tool orientation `R_d = R(q)` and holds it: the controller only drives the
+tool *position*, and rotating your hand does nothing. The resolved-rates step is unchanged; it simply
+receives `R_d` as the goal orientation every tick, so its orientation feedback pulls any drift back to
+the captured orientation. Design notes: [ur5_orientation_lock.md](../ur5_kinematics/ur5_kinematics/ur5_orientation_lock.md).
+
+- The lock survives clutch release / re-grip until you press A/X again (unlike
+  `enable_orientation:=false`, which re-captures the orientation at every grip).
+- Toggling while the squeeze is held re-anchors the relative mapping at the last goal, so the target
+  does not jump; after unlocking, controller rotations apply relative to the locked orientation.
+- Without the headset (e.g. with `fake_quest`):
+  `ros2 topic pub --once /quest_teleop/set_orientation_lock std_msgs/msg/Bool "{data: true}"`
+- State (latched): `ros2 topic echo /quest_teleop/orientation_lock_state`
+- `/quest_teleop/metrics` = `[pos err m, orient err rad, manipulability, lock on (1/0), tool-z pointing err rad]`
+- Launch args: `orientation_lock_button:=3` (Joy index, `-1` disables the button),
+  `orientation_lock_on_start:=true` to start locked.
+
 ## 4. Real UR5 (after the sim test works)
 
 Tested on the lab's CB3 UR5 from the Windows laptop (ROS 2 in WSL 2). The one-time network,
@@ -175,7 +194,7 @@ Start every WSL terminal in the workspace root with the environment sourced (as 
 Do **not** run `quest_teleop_sim.launch.py` or `joint_state_idle` at the same time: they publish
 their own `/joint_states`.
 
-**1. Start the UR driver (WSL terminal A)**
+**1. Connect to UR5 via Ethernet clable and start the UR driver (WSL terminal A)**
 
 ```bash
 ros2 launch ur_robot_driver ur_control.launch.py \
@@ -274,6 +293,19 @@ These are the conservative first-run values: position only, 5 cm/s, the tool fla
 20 cm above the base plane (the clamp applies to the flange, not the gripper tip). Raise them
 step by step once the arm behaves, for example `enable_orientation:=true`, then
 `scale:=0.5 v_max:=0.10 max_joint_speed:=0.5`.
+To test the orientation lock, use this instead (see *Orientation lock* in section 3):
+
+```bash
+ros2 run quest_teleop quest_teleop --ros-args -p mode:=hardware \
+  -p scale:=0.3 -p v_max:=0.05 -p w_max:=0.3 -p max_joint_speed:=0.3 \
+  -p z_min:=0.20 -p enable_orientation:=true -p orientation_lock_on_start:=true
+```
+
+It starts locked, so the first grip only translates the tool while its orientation is held.
+Press **A/X** to unlock: controller rotation then applies, relative to the locked orientation
+(no jump). Press A/X again to re-lock at the current orientation. Keep
+`enable_orientation:=true` here: with `false` the unlocked mode is position-only too, so
+toggling the lock shows almost no difference.
 
 In the headset press **Start AR (passthrough)** with the squeeze released, standing facing UR
 `base` +x (see section 3). Hold squeeze to move the arm, release to freeze it.
@@ -309,9 +341,11 @@ python3 -m colcon test --packages-select quest_teleop ur5_kinematics
 colcon test-result --verbose
 ```
 
-14 tests: frame conversion, clutch mapping, workspace clamping, a closed-loop
-resolved-rates tracking test, parser tolerance for null/NaN values, and an end-to-end
-WebSocket test with `fake_quest`. `colcon test` on both packages reports 17 tests
+21 tests: frame conversion, clutch mapping, workspace clamping, a closed-loop
+resolved-rates tracking test, parser tolerance for null/NaN values, an end-to-end
+WebSocket test with `fake_quest`, and orientation-lock tests (capture/hold, button edge,
+error metrics, closed-loop position tracking with the orientation held, disturbance
+rejection, persistence across re-grips and no-jump re-anchoring). `colcon test` on both packages reports 17 tests
 (14 here + 3 flake8/pep257/copyright tests of `ur5_kinematics`, of which copyright is skipped).
 
 ## Troubleshooting

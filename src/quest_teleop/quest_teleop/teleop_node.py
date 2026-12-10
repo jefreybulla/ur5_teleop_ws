@@ -4,6 +4,13 @@ Hold the squeeze (grip) button on the selected controller to engage the
 clutch; the tool then follows the controller's motion relative to where the
 clutch closed. Release to freeze the arm.
 
+Orientation lock (see ur5_kinematics/ur5_orientation_lock.md)
+  Press A/X (``orientation_lock_button``) or publish std_msgs/Bool on
+  /quest_teleop/set_orientation_lock to toggle. While locked, the controller
+  only drives the tool position; the tool orientation is held at the value
+  captured when the lock was switched on, across clutch re-grips. The current
+  state is published (latched) on /quest_teleop/orientation_lock_state.
+
 Modes
   sim       integrate q internally and publish /joint_states (RViz only).
   hardware  read the driver's /joint_states, publish joint positions to a
@@ -20,10 +27,12 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import JointState, Joy
-from std_msgs.msg import Empty, Float64MultiArray
+from std_msgs.msg import Bool, Empty, Float64MultiArray
 
 from quest_teleop.frames import quat_to_rotm, rotm_to_quat
+from quest_teleop.orientation_lock import OrientationLock, RisingEdge, pose_errors
 from quest_teleop.teleop_core import (
     R_BASE_FROM_BASE_LINK, ClutchMapper, WorkspaceLimits, alignment_rotation,
     clip_joint_step, manipulability,
@@ -49,6 +58,9 @@ class QuestTeleop(Node):
         p('scale', 1.0)                        # controller metres -> tool metres
         p('operator_yaw_deg', 0.0)
         p('enable_orientation', True)
+        # Orientation lock: Joy button index that toggles it (3 = A/X, -1 = none)
+        p('orientation_lock_button', 3)
+        p('orientation_lock_on_start', False)
         p('input_timeout_s', 0.25)             # stale Quest data -> clutch opens
         p('max_joint_speed', 1.0)              # [rad/s] per-joint cap
         p('home_q', HOME_Q)
@@ -104,6 +116,16 @@ class QuestTeleop(Node):
         self._ctrl_r: Optional[np.ndarray] = None
         self._ctrl_t = 0.0
         self._squeeze = False
+        self._lock_btn = False
+        self._lock_request: Optional[bool] = None
+
+        self.lock_button = int(g('orientation_lock_button'))
+        self.orient_lock = OrientationLock()
+        self._lock_edge = RisingEdge()
+        if bool(g('orientation_lock_on_start')):
+            self._lock_request = True   # applied on the first tick with a joint state
+        # Last published goal while engaged; re-anchor point for mode switches.
+        self._last_goal: Optional[tuple] = None
 
         self.q: Optional[np.ndarray] = None
         self.q_meas: Optional[np.ndarray] = None
@@ -114,6 +136,11 @@ class QuestTeleop(Node):
         self.create_subscription(Joy, f'/quest/{self.hand}/joy', self._on_joy, 10)
         self.goal_pub = self.create_publisher(PoseStamped, '/quest_teleop/goal_pose', 10)
         self.metrics_pub = self.create_publisher(Float64MultiArray, '/quest_teleop/metrics', 10)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.lock_state_pub = self.create_publisher(
+            Bool, '/quest_teleop/orientation_lock_state', latched)
+        self.create_subscription(
+            Bool, '/quest_teleop/set_orientation_lock', self._on_set_lock, 10)
 
         if self.mode == 'sim':
             self.js_pub = self.create_publisher(JointState, '/joint_states', 10)
@@ -127,7 +154,10 @@ class QuestTeleop(Node):
         self.create_timer(self.dt, self._tick)
         self.get_logger().info(
             f'Quest teleop ready: mode={self.mode}, hand={self.hand}, {rate:.0f} Hz. '
-            'Hold SQUEEZE to move the arm.')
+            'Hold SQUEEZE to move the arm'
+            + (f', press button {self.lock_button} (A/X) to toggle orientation lock.'
+               if self.lock_button >= 0 else '.'))
+        self.lock_state_pub.publish(Bool(data=False))
 
     # ------------------------------------------------------------ inputs
     def _on_pose(self, msg: PoseStamped) -> None:
@@ -140,6 +170,12 @@ class QuestTeleop(Node):
     def _on_joy(self, msg: Joy) -> None:
         with self._lock:
             self._squeeze = len(msg.buttons) > 1 and bool(msg.buttons[1])
+            self._lock_btn = (0 <= self.lock_button < len(msg.buttons)
+                              and bool(msg.buttons[self.lock_button]))
+
+    def _on_set_lock(self, msg: Bool) -> None:
+        with self._lock:
+            self._lock_request = bool(msg.data)
 
     def _on_js(self, msg: JointState) -> None:
         idx = {n: i for i, n in enumerate(msg.name)}
@@ -154,7 +190,11 @@ class QuestTeleop(Node):
             r_c = None if self._ctrl_r is None else self._ctrl_r.copy()
             fresh = (time.monotonic() - self._ctrl_t) < self.timeout
             squeeze = self._squeeze
+            lock_btn = self._lock_btn
 
+        # Edge on the raw button: Joy only changes on new messages, so stale data
+        # cannot fake a press (gating on `fresh` would re-toggle when data resumes).
+        lock_toggle = self._lock_edge(lock_btn)
         if self.mode == 'hardware' and not self.mapper.engaged:
             if self.q_meas is None:
                 return
@@ -164,13 +204,20 @@ class QuestTeleop(Node):
         if clutch and not self.mapper.engaged:
             t06 = ur5_dirkin(self.q)[4][:, :, 5]
             self.mapper.engage(p_c, r_c, t06[:3, 3], t06[:3, :3])
+            self._last_goal = None
             self.get_logger().info('Clutch engaged')
         elif not clutch and self.mapper.engaged:
             self.mapper.release()
+            self._last_goal = None
             self.get_logger().info('Clutch released' + ('' if fresh else ' (Quest data stale)'))
+
+        self._update_orientation_lock(lock_toggle, p_c, r_c)
 
         if self.mapper.engaged:
             p_goal, r_goal = self.mapper.target(p_c, r_c)
+            # Lock mode: ignore the controller orientation, hold the captured R_d.
+            r_goal = self.orient_lock.desired_rotation(r_goal)
+            self._last_goal = (p_goal.copy(), r_goal.copy())
             step = resolved_rates_step(self.q, {'p': p_goal, 'R': r_goal}, self.params)
             dq = clip_joint_step(step.q - self.q, self.max_step)
             self.q = self.q + dq
@@ -179,8 +226,11 @@ class QuestTeleop(Node):
             self._publish_goal(p_goal, r_goal)
             frames = ur5_dirkin(self.q)[4]
             j = compute_jacobian(frames, frames[:3, 3, 5])
+            _, _, eps_axis = pose_errors(p_goal, r_goal, frames[:3, 3, 5], frames[:3, :3, 5])
+            # [pos err, orient err, manipulability, lock on (1/0), tool-z pointing err]
             self.metrics_pub.publish(Float64MultiArray(
-                data=[step.delta_p, step.delta_w, manipulability(j)]))
+                data=[step.delta_p, step.delta_w, manipulability(j),
+                      float(self.orient_lock.active), eps_axis]))
 
         if self.mode == 'sim':
             js = JointState()
@@ -188,6 +238,36 @@ class QuestTeleop(Node):
             js.name = self.joint_names
             js.position = [float(v) for v in self.q]
             self.js_pub.publish(js)
+
+    def _update_orientation_lock(self, toggle: bool, p_c, r_c) -> None:
+        """Apply a pending lock request / button toggle (_tick guarantees self.q is set)."""
+        with self._lock:
+            want, self._lock_request = self._lock_request, None
+        if toggle:
+            want = not self.orient_lock.active
+        if want is None or want == self.orient_lock.active:
+            return
+
+        if want:
+            # Capture R_d = R(q0) once, from the joint state the IK integrates from
+            # (in hardware mode this is the measured state while the clutch is open).
+            r_now = ur5_dirkin(self.q)[4][:3, :3, 5]
+            self.orient_lock.activate(r_now)
+            z = r_now[:, 2]
+            self.get_logger().info(
+                'Orientation lock ON: holding tool orientation '
+                f'(tool z = [{z[0]:+.3f}, {z[1]:+.3f}, {z[2]:+.3f}] in base)')
+        else:
+            self.orient_lock.deactivate()
+            self.get_logger().info('Orientation lock OFF: controller drives orientation again')
+
+        # Switching while the clutch is held: re-anchor the relative mapping at the
+        # current controller pose and the last goal, so the target does not jump.
+        if self.mapper.engaged and self._last_goal is not None and p_c is not None:
+            p_goal, r_goal = self._last_goal
+            r_anchor = self.orient_lock.desired_rotation(r_goal)
+            self.mapper.engage(p_c, r_c, p_goal, r_anchor)
+        self.lock_state_pub.publish(Bool(data=self.orient_lock.active))
 
     def _publish_goal(self, p_base: np.ndarray, r_base: np.ndarray) -> None:
         # base -> base_link is the same 180 deg z rotation (its own inverse).
